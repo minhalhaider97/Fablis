@@ -1,0 +1,77 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+pytest-cache-files-*/
+.ruff_cache/
+.mypy_cache/
+.venv/
+.uv-cache/
+backend/storage/
+
+# Node
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+.corepack/
+test-results/
+playwright-report/
+
+# Local configuration
+.env*
+*.env
+*.env.*
+!.env.example
+!.env.*.example
+.local/
+*.log
+*.pem
+*.key
+*.p12
+*.pfx
+kaggle.json
+credentials.json
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.sql.gz
+
+# Downloaded models and generated datasets (keep source and public UI assets)
+/datasets/
+/checkpoints/
+/models/
+/outputs/
+/exports/
+/backups/
+/secrets/
+/credentials/
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.onnx
+
+# Private reports contain local account/job IDs and machine paths; retain locally.
+/HANDOFF.md
+/audit01.md
+/FABLIS_Final_Stabilization_Report.md
+/FABLIS_Final_Testing_Report.md
+/FABLIS_Implementation_Report.md
+/FABLIS_Repository_Refactor_Report.md
+/implementation_report.md
+/IMPLEMENTATION_STATUS_REPORT.md
+/recently_implemented.md
+/docs/implementation_status.md
+/docs/semantic_reference_transfer_fix.md
+/docs/reference_recovery_fix.md
+/docs/provider_routing_fix.md
+/docs/execution_simplification.md
+/docs/cloudflare_recovery.md
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

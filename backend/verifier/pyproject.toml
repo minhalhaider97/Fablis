@@ -1,0 +1,16 @@
+[project]
+name = "fablis-verifier"
+version = "0.1.0"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  "fastapi>=0.115,<1", "uvicorn>=0.34,<1", "pillow>=12,<14",
+  "torch>=2.6,<3", "transformers>=4.57,<6", "numpy>=2,<3",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

@@ -1,0 +1,186 @@
+name: fablis
+
+x-backend: &backend
+  image: fablis-backend
+  env_file:
+    - path: ./backend/.env
+      required: false
+  environment: &backend-env
+    FABLIS_ENVIRONMENT: development
+    FABLIS_GPU_ENABLED: ${FABLIS_GPU_ENABLED:-false}
+    FABLIS_VERIFIER_URL: http://verifier:8010
+    FABLIS_VERIFIER_LOCALIZATION_ENABLED: ${FABLIS_LOCALIZATION_ENABLED:-false}
+    FABLIS_DATABASE_URL: postgresql+asyncpg://datalift_app:${DATABASE_APP_PASSWORD:?Set DATABASE_APP_PASSWORD in root .env}@postgres:5432/${POSTGRES_DB:-fablis}
+    FABLIS_REDIS_URL: redis://redis:6379/0
+    FABLIS_S3_ENDPOINT: http://minio:9000
+    FABLIS_S3_PUBLIC_ENDPOINT: ${FABLIS_S3_PUBLIC_ENDPOINT:-http://localhost:9000}
+    FABLIS_S3_ACCESS_KEY: ${MINIO_ROOT_USER:-fablis}
+    FABLIS_S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in root .env}
+    FABLIS_APP_ORIGINS: '["http://localhost:3000"]'
+    APP_ORIGIN: http://localhost:3000
+    SMTP_HOST: mailpit
+  init: true
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+
+services:
+  verifier:
+    image: fablis-verifier
+    build: ./backend/verifier
+    volumes:
+      - verifier-models:/models
+    environment:
+      VERIFIER_THREADS: '2'
+      FABLIS_LOCALIZATION_ENABLED: ${FABLIS_LOCALIZATION_ENABLED:-false}
+      FABLIS_INDEPENDENT_DETECTOR: ${FABLIS_INDEPENDENT_DETECTOR:-false}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/readyz')"]
+      interval: 10s
+      timeout: 5s
+      start_period: 300s
+      retries: 60
+    restart: unless-stopped
+  gpu-relay:
+    image: fablis-backend
+    profiles: [gpu]
+    command: ["uv", "run", "--no-sync", "uvicorn", "app.platform.generation.gpu_relay:app", "--host", "0.0.0.0", "--port", "8081", "--no-access-log"]
+    environment:
+      GPU_RELAY_API: http://backend:8000
+      GPU_RELAY_S3: http://minio:9000
+    ports:
+      - "127.0.0.1:8081:8081"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+  gpu-tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: [gpu]
+    command: ["tunnel", "--no-autoupdate", "--url", "http://gpu-relay:8081", "--protocol", "http2"]
+    depends_on: [gpu-relay]
+    restart: unless-stopped
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fablis}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in root .env}
+      POSTGRES_DB: ${POSTGRES_DB:-fablis}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  minio:
+    image: fablis-minio
+    build: ./deploy/minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-fablis}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD in root .env}
+      MINIO_API_CORS_ALLOW_ORIGIN: http://localhost:3000
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - object-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "127.0.0.1:8025:8025"
+    restart: unless-stopped
+  migrate:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      DATABASE_ADMIN_URL: postgresql+psycopg://${POSTGRES_USER:-fablis}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in root .env}@postgres:5432/${POSTGRES_DB:-fablis}
+      DATABASE_APP_PASSWORD: ${DATABASE_APP_PASSWORD:?Set DATABASE_APP_PASSWORD in root .env}
+    command: ["uv", "run", "--no-sync", "alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+  backend:
+    <<: *backend
+    build: ./backend
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+  worker:
+    <<: *backend
+    command: ["uv", "run", "--no-sync", "celery", "-A", "app.platform.execution.workers:celery", "worker", "--loglevel=INFO", "--concurrency=1", "-Q", "planner,generate_cpu,generate_remote,label,verify,finalize,export,maintenance"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+  beat:
+    <<: *backend
+    command: ["uv", "run", "--no-sync", "celery", "-A", "app.platform.execution.workers:celery", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat"]
+    depends_on:
+      worker:
+        condition: service_started
+    restart: unless-stopped
+  frontend:
+    image: fablis-frontend
+    build:
+      context: ./frontend
+      args:
+        BACKEND_URL: http://backend:8000
+    environment:
+      BACKEND_URL: http://backend:8000
+      HOSTNAME: 0.0.0.0
+      PORT: "3000"
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    init: true
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  artifacts:
+  redis-data:
+  object-data:
+  verifier-models:

@@ -1,0 +1,1 @@
+"""FABLIS shared responsibilities."""
